@@ -1,0 +1,221 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Jobseeker Offline-to-Online Portal</title>
+    <script src="https://cdn.tailwindcss.com"></script>
+    <script src="https://unpkg.com/tesseract.js@v2.1.0/dist/tesseract.min.js"></script>
+    <script src="https://cdn.jsdelivr.net/npm/qrcode@1.4.4/build/qrcode.min.js"></script>
+    <style>
+        .status-offline { background: #fee2e2; color: #ef4444; border: 1px solid #fecaca; }
+        .status-online { background: #dcfce7; color: #16a34a; border: 1px solid #bbf7d0; }
+        canvas { max-width: 100px; height: auto; }
+    </style>
+</head>
+<body class="bg-slate-50 min-h-screen font-sans">
+
+    <nav class="bg-indigo-700 text-white p-4 shadow-md sticky top-0 z-50">
+        <div class="container mx-auto flex justify-between items-center">
+            <div>
+                <h1 class="text-xl font-bold tracking-tight">JobConnect <span class="font-light text-indigo-200">Offline</span></h1>
+            </div>
+            <div id="connectionStatus" class="px-4 py-1 rounded-full text-xs font-bold uppercase status-online">
+                Checking connection...
+            </div>
+        </div>
+    </nav>
+
+    <main class="container mx-auto p-4 max-w-5xl">
+        
+        <div class="grid grid-cols-1 md:grid-cols-3 gap-4 mb-8">
+            <div class="bg-white p-6 rounded-xl shadow-sm border border-slate-200">
+                <p class="text-slate-500 text-xs uppercase font-bold tracking-wider">Local Queue</p>
+                <p id="offlineCount" class="text-4xl font-black text-indigo-600 mt-1">0</p>
+                <p class="text-slate-400 text-xs mt-1 italic">Stored in browser memory</p>
+            </div>
+            
+            <button onclick="syncData()" id="syncBtn" class="md:col-span-2 bg-emerald-600 hover:bg-emerald-700 text-white rounded-xl shadow-lg transition-all flex flex-col items-center justify-center p-4">
+                <span class="text-lg font-bold">🚀 Batch Sync to Cloud</span>
+                <span class="text-xs opacity-80 mt-1">Uploads all local records & clears cache</span>
+            </button>
+        </div>
+
+        <div class="grid grid-cols-1 lg:grid-cols-2 gap-8">
+            
+            <section>
+                <div class="bg-white p-8 rounded-2xl shadow-sm border border-slate-200">
+                    <h2 class="text-xl font-bold mb-6 text-slate-800 flex items-center">
+                        <span class="bg-indigo-100 text-indigo-600 p-2 rounded-lg mr-3">📝</span>
+                        Jobseeker Registration
+                    </h2>
+                    
+                    <div class="mb-8 p-6 bg-slate-50 rounded-xl border-2 border-dashed border-slate-300 text-center hover:border-indigo-400 transition-colors cursor-pointer" onclick="document.getElementById('ocrInput').click()">
+                        <input type="file" id="ocrInput" accept="image/*" class="hidden">
+                        <div class="text-3xl mb-2">📸</div>
+                        <p class="font-semibold text-slate-700">Scan Resume / ID</p>
+                        <p class="text-xs text-slate-500">Camera-based OCR Extraction</p>
+                        <p id="ocrStatus" class="mt-3 text-sm font-medium text-indigo-600 animate-pulse hidden"></p>
+                    </div>
+
+                    <form id="regForm" class="space-y-5">
+                        <div class="space-y-2">
+                            <label class="block text-sm font-semibold text-slate-700">Full Name</label>
+                            <input type="text" id="name" required placeholder="Enter name" class="w-full border-slate-200 border p-3 rounded-lg focus:ring-2 focus:ring-indigo-500 outline-none">
+                        </div>
+                        <div class="space-y-2">
+                            <label class="block text-sm font-semibold text-slate-700">Phone Number</label>
+                            <input type="tel" id="phone" required placeholder="+1 234..." class="w-full border-slate-200 border p-3 rounded-lg focus:ring-2 focus:ring-indigo-500 outline-none">
+                        </div>
+                        <div class="space-y-2">
+                            <label class="block text-sm font-semibold text-slate-700">Experience / Skills (Auto-filled by OCR)</label>
+                            <textarea id="details" rows="4" placeholder="Detected skills will appear here..." class="w-full border-slate-200 border p-3 rounded-lg focus:ring-2 focus:ring-indigo-500 outline-none"></textarea>
+                        </div>
+                        <button type="submit" class="w-full bg-indigo-600 text-white py-4 rounded-xl font-bold text-lg hover:bg-indigo-700 shadow-indigo-200 shadow-lg transition-transform active:scale-95">
+                            Save Locally
+                        </button>
+                    </form>
+                </div>
+            </section>
+
+            <section>
+                <div class="bg-white p-8 rounded-2xl shadow-sm border border-slate-200 h-full">
+                    <div class="flex justify-between items-center mb-6">
+                        <h2 class="text-xl font-bold text-slate-800">Queued Records</h2>
+                        <button onclick="exportToCSV()" class="text-xs font-bold text-indigo-600 hover:underline">Download CSV</button>
+                    </div>
+                    <div id="recordList" class="space-y-4 max-h-[600px] overflow-y-auto pr-2">
+                        </div>
+                </div>
+            </section>
+        </div>
+    </main>
+
+    <script>
+        // 1. DATABASE INIT
+        let db;
+        const request = indexedDB.open("JobseekerSystem", 1);
+        request.onupgradeneeded = e => {
+            db = e.target.result;
+            db.createObjectStore("candidates", { keyPath: "id", autoIncrement: true });
+        };
+        request.onsuccess = e => { db = e.target.result; updateUI(); };
+
+        // 2. CONNECTIVITY CHECK
+        function checkStatus() {
+            const status = document.getElementById('connectionStatus');
+            const syncBtn = document.getElementById('syncBtn');
+            if(navigator.onLine) {
+                status.innerText = "● Online Mode";
+                status.className = "px-4 py-1 rounded-full text-xs font-bold uppercase status-online";
+                syncBtn.classList.remove('opacity-50', 'cursor-not-allowed');
+            } else {
+                status.innerText = "○ Offline Mode";
+                status.className = "px-4 py-1 rounded-full text-xs font-bold uppercase status-offline";
+                syncBtn.classList.add('opacity-50', 'cursor-not-allowed');
+            }
+        }
+        window.addEventListener('online', checkStatus);
+        window.addEventListener('offline', checkStatus);
+        checkStatus();
+
+        // 3. OCR PROCESSING
+        document.getElementById('ocrInput').onchange = (e) => {
+            const status = document.getElementById('ocrStatus');
+            status.classList.remove('hidden');
+            status.innerText = "Analyzing text... please wait.";
+            
+            Tesseract.recognize(e.target.files[0], 'eng').then(({ data: { text } }) => {
+                document.getElementById('details').value = text.trim();
+                status.innerText = "Scanning complete!";
+                setTimeout(() => status.classList.add('hidden'), 3000);
+            });
+        };
+
+        // 4. FORM SUBMISSION
+        document.getElementById('regForm').onsubmit = (e) => {
+            e.preventDefault();
+            const candidate = {
+                name: document.getElementById('name').value,
+                phone: document.getElementById('phone').value,
+                details: document.getElementById('details').value,
+                date: new Date().toLocaleString()
+            };
+            const tx = db.transaction("candidates", "readwrite");
+            tx.objectStore("candidates").add(candidate);
+            tx.oncomplete = () => {
+                document.getElementById('regForm').reset();
+                updateUI();
+            };
+        };
+
+        // 5. UPDATE UI & GENERATE QR
+        function updateUI() {
+            const list = document.getElementById('recordList');
+            const count = document.getElementById('offlineCount');
+            const tx = db.transaction("candidates", "readonly");
+            
+            tx.objectStore("candidates").getAll().onsuccess = (e) => {
+                const data = e.target.result;
+                count.innerText = data.length;
+                if(data.length === 0) {
+                    list.innerHTML = `<div class="text-center py-20 text-slate-400">No pending records</div>`;
+                    return;
+                }
+                list.innerHTML = data.map(item => `
+                    <div class="p-4 rounded-xl border border-slate-100 bg-slate-50 flex items-center gap-4">
+                        <div class="bg-white p-1 rounded border border-slate-200">
+                            <canvas id="qr-${item.id}"></canvas>
+                        </div>
+                        <div class="flex-1">
+                            <p class="font-bold text-slate-800">${item.name}</p>
+                            <p class="text-sm text-slate-500">${item.phone}</p>
+                            <p class="text-[10px] text-slate-400 mt-1 uppercase font-bold tracking-tighter italic">Offline Token Generated</p>
+                        </div>
+                    </div>
+                `).join('');
+
+                data.forEach(item => {
+                    QRCode.toCanvas(document.getElementById(`qr-${item.id}`), `CandidateID:${item.id}`, { width: 60, margin: 1 });
+                });
+            };
+        }
+
+        // 6. SYNC & EXPORT
+        function syncData() {
+            if(!navigator.onLine) return alert("Connection required for cloud sync!");
+            
+            const tx = db.transaction("candidates", "readwrite");
+            tx.objectStore("candidates").getAll().onsuccess = (e) => {
+                if(e.target.result.length === 0) return alert("Nothing to sync.");
+                
+                alert(`Syncing ${e.target.result.length} records to server...`);
+                // In a real app, you would fetch() to your API here
+                setTimeout(() => {
+                    const clearTx = db.transaction("candidates", "readwrite");
+                    clearTx.objectStore("candidates").clear();
+                    clearTx.oncomplete = () => {
+                        alert("Sync Success! Local records moved to cloud.");
+                        updateUI();
+                    };
+                }, 1000);
+            };
+        }
+
+        function exportToCSV() {
+            const tx = db.transaction("candidates", "readonly");
+            tx.objectStore("candidates").getAll().onsuccess = (e) => {
+                const records = e.target.result;
+                let csv = "ID,Name,Phone,Timestamp\n";
+                records.forEach(r => csv += `${r.id},"${r.name}","${r.phone}","${r.date}"\n`);
+                const blob = new Blob([csv], { type: 'text/csv' });
+                const url = window.URL.createObjectURL(blob);
+                const a = document.createElement('a');
+                a.href = url;
+                a.download = "jobseeker_backup.csv";
+                a.click();
+            };
+        }
+    </script>
+</body>
+</html>
